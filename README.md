@@ -27,14 +27,14 @@
 
 `.github/workflows/build-portable.yml`：
 
-1. **每 6 小时**（以及手动触发时）查询上游 `ankitects/anki` 的 `releases/latest`
-2. 只接受正式版号（`26.09`、`26.09.3` 这种），beta / rc 自动跳过
+1. **每 6 小时**（以及手动触发时）查询上游 `ankitects/anki` 的 `releases` 列表
+2. 接受所有已发布的官方 Release（含 beta / rc 等预发布），跳过草稿及缺少 `win-x64.msi` 的版本
 3. 如果本仓库已有同版本 Release，直接结束，不重复构建
 4. 否则下载官方 `anki-<版本>-win-x64.msi`，在 `windows-latest` 上：
    - 用 `msiexec /a` 管理安装解包（官方安装后长什么样，包里就是什么样）
    - 拼上 `skeleton/` 里的启动器、升级脚本、说明文档
    - `7z` 打成 zip，算 SHA-256，读取官方安装包的数字签名信息
-5. 创建 Release：tag 与上游**完全同名**（如 `26.09.3`），标题、说明、校验值全部自动生成
+5. 创建 Release：tag 与上游**完全同名**（如 `26.09.3`、`26.12b1`），预发布版本会同步标记为 Pre-release，标题、说明、校验值全部自动生成
 
 上游发新版 → 通常几分钟内本仓库就多一个同版本 Release。全流程无人值守。
 
@@ -42,7 +42,7 @@
 
 Actions → 构建 Anki 便携版 → Run workflow：
 
-- `version` 留空 = 用上游最新正式版；填 `26.09` = 构建指定版本
+- `version` 留空 = 用上游最新发布版本（含预发布）；填 `26.09` 或 `26.12b1` = 构建指定版本
 - `force` 勾上 = 已有同版本 Release 时先删掉再重建
 
 ## 仓库结构

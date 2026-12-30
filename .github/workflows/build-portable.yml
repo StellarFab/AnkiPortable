@@ -1,7 +1,7 @@
 name: 构建 Anki 便携版
 
 # 触发方式：
-#   1. 定时（每 6 小时）检查上游 ankitects/anki 是否发布了新的正式版
+#   1. 定时（每 6 小时）检查上游 ankitects/anki 是否发布了新的版本（含预发布）
 #   2. 手动触发（可在 Actions 页面填版本号强制重建）
 
 on:
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "指定上游版本号（如 26.09.3）；留空 = 自动取上游最新正式版"
+        description: "指定上游版本号（如 26.09.3、26.12b1）；留空 = 自动取上游最新发布版本（含预发布）"
         required: false
         default: ""
       force:
@@ -51,19 +51,29 @@ jobs:
 
           $ver = "$env:VERSION_INPUT".Trim()
           if ([string]::IsNullOrEmpty($ver)) {
-            $rel = gh api "repos/$env:UPSTREAM/releases/latest" | ConvertFrom-Json
+            # releases/latest 会跳过预发布，改查 releases 列表并跳过草稿与缺少 win-x64.msi 的版本
+            $releases = gh api "repos/$env:UPSTREAM/releases?per_page=20" | ConvertFrom-Json
+            $rel = $releases | Where-Object {
+              -not $_.draft -and @($_.assets | Where-Object { $_.name -like '*win-x64.msi' }).Count -gt 0
+            } | Select-Object -First 1
+            if (-not $rel) {
+              throw "未找到包含 win-x64.msi 的上游 release"
+            }
           } else {
             $rel = gh api "repos/$env:UPSTREAM/releases/tags/$ver" | ConvertFrom-Json
+            if ($rel.draft) {
+              throw "上游 release 为草稿状态，本次跳过 —— $($rel.tag_name)"
+            }
+            if (@($rel.assets | Where-Object { $_.name -like '*win-x64.msi' }).Count -eq 0) {
+              throw "上游 release 缺少 win-x64.msi，本次跳过 —— $($rel.tag_name)"
+            }
           }
 
           $ver = $rel.tag_name
-          # 只接受正式版号（形如 26.09 或 26.09.3），beta / rc 一律跳过
-          if ($ver -notmatch '^\d{2}\.\d{2}(\.\d+)?$') {
-            throw "上游 tag 不是正式版，本次跳过 —— $ver"
-          }
-
+          $isPre = [bool]$rel.prerelease
+          $kind = if ($isPre) { "预发布" } else { "正式版" }
           $published = ([datetime]$rel.published_at).ToString("yyyy-MM-dd")
-          Write-Host "上游正式版: $ver  发布时间: $published"
+          Write-Host "上游${kind}: $ver  发布时间: $published"
 
           $force = "$env:FORCE_INPUT" -eq "true"
 
@@ -85,6 +95,7 @@ jobs:
 
           "version=$ver" >> $env:GITHUB_OUTPUT
           "published=$published" >> $env:GITHUB_OUTPUT
+          "prerelease=$($isPre.ToString().ToLower())" >> $env:GITHUB_OUTPUT
 
       # ---------- 2. 下载官方安装包 ----------
       - name: 下载官方 Windows 安装包
@@ -267,13 +278,18 @@ jobs:
           $zip  = Get-ChildItem (Join-Path $env:GITHUB_WORKSPACE "dist") -Filter *.zip | Select-Object -First 1
           $body = Join-Path $env:GITHUB_WORKSPACE "dist\notes.md"
 
+          $isPre = "${{ steps.resolve.outputs.prerelease }}" -eq "true"
           $ghArgs = @(
             "release", "create", $ver, $zip.FullName,
             "--repo", $env:GITHUB_REPOSITORY,
             "--title", ("Anki 便携版 " + $ver + " (Windows x64)"),
-            "--notes-file", $body,
-            "--latest"
+            "--notes-file", $body
           )
+          if ($isPre) {
+            $ghArgs += "--prerelease"
+          } else {
+            $ghArgs += "--latest"
+          }
           gh @ghArgs
           if ($LASTEXITCODE -ne 0) { throw "发布 Release 失败" }
 
@@ -287,6 +303,7 @@ jobs:
           $s += "### Anki 便携版自动构建"
           $s += ""
           $s += "- 上游版本：``${{ steps.resolve.outputs.version }}``"
+          $s += "- 预发布：``${{ steps.resolve.outputs.prerelease }}``"
           $s += "- 是否构建：``${{ steps.resolve.outputs.build }}``"
           $s += "- 产物：``${{ steps.pack.outputs.zip_name }}``（${{ steps.pack.outputs.zip_size }} MB）"
           $s += "- SHA-256：``${{ steps.pack.outputs.zip_sha }}``"
